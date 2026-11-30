@@ -228,3 +228,7 @@ config/gcp_key.json
 .env
 config/*.json
 config/*.pem
+
+# Airflow runtime & credentials
+airflow/*
+!airflow/dags/
