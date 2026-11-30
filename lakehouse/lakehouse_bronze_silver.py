@@ -3,26 +3,31 @@ import sys
 import json
 import boto3
 import pyarrow as pa
-import pyarrow.compute as pc
 from datetime import datetime, timezone
 from dotenv import load_dotenv
 from confluent_kafka import Consumer
 from deltalake import DeltaTable, write_deltalake
 
+# Load credentials from .env
 load_dotenv()
 
-# AWS S3 Config
 AWS_ACCESS_KEY = os.getenv("AWS_ACCESS_KEY_ID")
 AWS_SECRET_KEY = os.getenv("AWS_SECRET_ACCESS_KEY")
-AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
+AWS_REGION = os.getenv("AWS_REGION", "eu-north-1")
 S3_BUCKET = os.getenv("AWS_S3_BUCKET")
+
+# Force explicit environment variables for cloud SDKs
+os.environ["AWS_REGION"] = AWS_REGION
+os.environ["AWS_DEFAULT_REGION"] = AWS_REGION
 
 if not S3_BUCKET or not AWS_ACCESS_KEY or not AWS_SECRET_KEY:
     print("ERROR: Missing AWS credentials or AWS_S3_BUCKET in .env")
     sys.exit(1)
 
-# Step 1: Poll records from Kafka topic
-print("Fetching event stream from Aiven Kafka...")
+# ------------------------------------------------------------------------------
+# 1. READ RAW MESSAGES FROM AIVEN KAFKA
+# ------------------------------------------------------------------------------
+print("1. Polling event stream from Aiven Kafka...")
 kafka_bootstrap = os.getenv("KAFKA_BOOTSTRAP_SERVER")
 kafka_user = os.getenv("KAFKA_USER")
 kafka_password = os.getenv("KAFKA_PASSWORD")
@@ -45,7 +50,6 @@ c = Consumer(consumer_conf)
 c.subscribe([kafka_topic])
 
 messages = []
-print("Polling events...")
 for _ in range(100):
     msg = c.poll(0.5)
     if msg is None:
@@ -60,12 +64,14 @@ for _ in range(100):
 c.close()
 
 if not messages:
-    print("No new messages found in Kafka. Run 'python streaming/producer.py' first.")
+    print("No messages found in Kafka broker. Please run 'python streaming/producer.py 100' first.")
     sys.exit(0)
 
-print(f"Retrieved {len(messages)} events from Kafka.")
+print(f"Retrieved {len(messages)} events from Kafka broker.")
 
-# Step 2: Write Bronze Layer (Raw Immutable JSON to S3)
+# ------------------------------------------------------------------------------
+# 2. WRITE BRONZE LAYER (RAW IMMUTABLE AUDIT TRAIL)
+# ------------------------------------------------------------------------------
 s3 = boto3.client(
     's3',
     aws_access_key_id=AWS_ACCESS_KEY,
@@ -77,7 +83,7 @@ timestamp_prefix = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
 bronze_key = f"bronze/orders_stream/batch_{timestamp_prefix}.json"
 bronze_body = "\n".join([json.dumps(m) for m in messages])
 
-print(f"Writing raw events to Bronze Layer: s3://{S3_BUCKET}/{bronze_key}...")
+print(f"2. Writing raw events to Bronze Layer: s3://{S3_BUCKET}/{bronze_key}...")
 s3.put_object(
     Bucket=S3_BUCKET,
     Key=bronze_key,
@@ -85,14 +91,17 @@ s3.put_object(
 )
 print("Bronze write completed.")
 
-# Step 3: Transform, Flatten, and Deduplicate for Silver Layer
-print("Transforming and flattening records for Silver Layer...")
+# ------------------------------------------------------------------------------
+# 3. TRANSFORM & DEDUPLICATE FOR SILVER LAYER
+# ------------------------------------------------------------------------------
+print("3. Transforming, cleansing, and deduplicating records for Silver Layer...")
 
 silver_records = []
 seen_event_ids = set()
 
 for m in messages:
     eid = m.get("event_id")
+    # Deduplicate within the incoming batch
     if not eid or eid in seen_event_ids:
         continue
     seen_event_ids.add(eid)
@@ -100,7 +109,7 @@ for m in messages:
     payload = m.get("payload", {})
     ts_str = m.get("event_timestamp")
     
-    # Parse event date for partitioning
+    # Extract date for physical folder partitioning (e.g., event_date=2026-10-16)
     event_dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
     event_date_str = event_dt.strftime("%Y-%m-%d")
 
@@ -122,14 +131,11 @@ for m in messages:
         "referrer": str(payload.get("referrer") or "")
     })
 
-# Convert to PyArrow Table
 arrow_table = pa.Table.from_pylist(silver_records)
 
-# Load the verified region
-os.environ["AWS_REGION"] = AWS_REGION
-os.environ["AWS_DEFAULT_REGION"] = AWS_REGION
-
-# Step 4: Write to S3 Silver Layer as a True Delta Lake Table
+# ------------------------------------------------------------------------------
+# 4. WRITE SILVER DELTA LAKE TABLE TO S3
+# ------------------------------------------------------------------------------
 silver_uri = f"s3://{S3_BUCKET}/silver/orders_events"
 
 storage_options = {
@@ -137,14 +143,13 @@ storage_options = {
     "AWS_SECRET_ACCESS_KEY": AWS_SECRET_KEY,
     "AWS_REGION": AWS_REGION,
     "region": AWS_REGION,
-    "aws_region": AWS_REGION,
     "AWS_ENDPOINT_URL": f"https://s3.{AWS_REGION}.amazonaws.com",
     "endpoint_url": f"https://s3.{AWS_REGION}.amazonaws.com",
     "AWS_S3_ALLOW_UNSAFE_RENAME": "true",
     "allow_unsafe_rename": "true"
 }
 
-print(f"Writing {len(silver_records)} records to Silver Delta Table: {silver_uri}...")
+print(f"4. Writing {len(silver_records)} records to Silver Delta Table: {silver_uri}...")
 write_deltalake(
     silver_uri,
     arrow_table,
@@ -154,14 +159,15 @@ write_deltalake(
 )
 print("Silver Delta write completed.")
 
-# Step 5: Read Delta Log & History to verify ACID metadata
+# ------------------------------------------------------------------------------
+# 5. VERIFY DELTA TABLE ACID METADATA
+# ------------------------------------------------------------------------------
 dt = DeltaTable(silver_uri, storage_options=storage_options)
 print("\n--- DELTA TABLE ACID METADATA ---")
-print(f"Current Delta Version: {dt.version()}")
-print(f"Total Data Files     : {len(dt.file_uris())}")
+print(f"Current Delta Version    : {dt.version()}")
+print(f"Total Physical Parquet Files: {len(dt.file_uris())}")
 
-print("\n--- SAMPLE READ VIA DELTA ENGINE ---")
+print("\n--- SAMPLE RECORDS (First 5 Rows) ---")
 sample_df = dt.to_pandas().head(5)
 print(sample_df[["event_id", "event_type", "customer_id", "order_id", "total_amount", "event_date"]])
-print("\nLakehouse processing pipeline executed successfully!")
-
+print("\nLakehouse pipeline executed successfully!")
