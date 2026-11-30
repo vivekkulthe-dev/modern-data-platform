@@ -1,0 +1,20 @@
+version: 2
+
+sources:
+  - name: raw_stage
+    database: de-modern-lakehouse
+    schema: raw_stage
+    description: "Raw OLTP snapshots from Neon PostgreSQL and streaming events from AWS S3."
+    tables:
+      - name: raw_categories
+        description: "Product category lookup table."
+      - name: raw_customers
+        description: "Registered e-commerce customers."
+      - name: raw_products
+        description: "Product catalog with pricing and cost."
+      - name: raw_orders
+        description: "Customer order headers."
+      - name: raw_order_items
+        description: "Individual line items per order."
+      - name: staging_orders_events
+        description: "Curated clickstream telemetry ingested from Kafka via S3 Delta Lake."
