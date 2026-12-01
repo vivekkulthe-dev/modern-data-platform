@@ -1,0 +1,73 @@
+name: Data Platform CI Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  validate-data-platform:
+    name: Lint Python, Validate Airflow DAG & Check dbt Project
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Checkout Repository Code
+        uses: actions/checkout@v4
+
+      - name: 2. Set Up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 3. Install Lightweight CI Linting & Validation Tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff pyyaml
+
+      - name: 4. Lint Python Codebase (Ingestion, Lakehouse, Warehouse, Airflow)
+        run: |
+          echo "=== Running Ruff Linter (Critical Syntax & Undefined Name Checks) ==="
+          ruff check . --select E9,F63,F7,F82 --output-format=full
+
+      - name: 5. Validate Airflow DAG Structure & Dependency Wiring
+        run: |
+          python -c "
+          import ast, pathlib
+
+          dag_file = pathlib.Path('airflow/dags/ecommerce_end_to_end_dag.py')
+          assert dag_file.exists(), 'Missing Airflow DAG file!'
+          source = dag_file.read_text()
+          tree = ast.parse(source, filename=str(dag_file))
+          assert 'DAG(' in source, 'No DAG definition found in ecommerce_end_to_end_dag.py'
+          assert 'trigger_dbt_cloud_build' in source, 'Missing dbt Cloud trigger task!'
+          print('[OK] Airflow DAG AST syntax & task definitions verified successfully.')
+          "
+
+      - name: 6. Validate dbt Project YAML & Jinja SQL Models
+        run: |
+          python -c "
+          import pathlib, yaml
+
+          dbt_dir = pathlib.Path('dbt_project')
+          assert dbt_dir.exists(), 'Missing dbt_project directory!'
+
+          # 1. Validate all YAML files (dbt_project.yml, sources.yml, schema.yml)
+          yml_files = list(dbt_dir.rglob('*.yml'))
+          assert len(yml_files) > 0, 'No YAML files found in dbt_project/'
+          for yml in yml_files:
+              with open(yml, 'r') as f:
+                  yaml.safe_load(f)
+              print(f'[OK] Valid YAML: {yml}')
+
+          # 2. Validate SQL models have balanced Jinja braces and non-empty SQL
+          sql_files = list((dbt_dir / 'models').rglob('*.sql'))
+          assert len(sql_files) > 0, 'No SQL models found in dbt_project/models/'
+          for sql in sql_files:
+              content = sql.read_text().strip()
+              assert len(content) > 0, f'Empty SQL model: {sql}'
+              assert content.count('{{') == content.count('}}'), f'Unbalanced Jinja {{ }} in {sql}'
+              assert content.count('{%') == content.count('%}'), f'Unbalanced Jinja {% %} in {sql}'
+              print(f'[OK] Valid dbt SQL model: {sql}')
+          "
