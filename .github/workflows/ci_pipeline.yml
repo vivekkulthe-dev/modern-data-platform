@@ -39,7 +39,7 @@ jobs:
           dag_file = pathlib.Path('airflow/dags/ecommerce_end_to_end_dag.py')
           assert dag_file.exists(), 'Missing Airflow DAG file!'
           source = dag_file.read_text()
-          tree = ast.parse(source, filename=str(dag_file))
+          ast.parse(source, filename=str(dag_file))
           assert 'DAG(' in source, 'No DAG definition found in ecommerce_end_to_end_dag.py'
           assert 'trigger_dbt_cloud_build' in source, 'Missing dbt Cloud trigger task!'
           print('[OK] Airflow DAG AST syntax & task definitions verified successfully.')
@@ -50,24 +50,21 @@ jobs:
           python -c "
           import pathlib, yaml
 
-          dbt_dir = pathlib.Path('dbt_project')
-          assert dbt_dir.exists(), 'Missing dbt_project directory!'
+          assert pathlib.Path('dbt_project.yml').exists(), 'Missing dbt_project.yml!'
+          models_dir = pathlib.Path('models')
+          assert models_dir.exists(), 'Missing models/ directory!'
 
-          # 1. Validate all YAML files (dbt_project.yml, sources.yml, schema.yml)
-          yml_files = list(dbt_dir.rglob('*.yml'))
-          assert len(yml_files) > 0, 'No YAML files found in dbt_project/'
+          yml_files = [pathlib.Path('dbt_project.yml')] + list(models_dir.rglob('*.yml'))
           for yml in yml_files:
-              with open(yml, 'r') as f:
-                  yaml.safe_load(f)
-              print(f'[OK] Valid YAML: {yml}')
+              yaml.safe_load(yml.read_text())
+              print('[OK] Valid YAML: ' + str(yml))
 
-          # 2. Validate SQL models have balanced Jinja braces and non-empty SQL
-          sql_files = list((dbt_dir / 'models').rglob('*.sql'))
-          assert len(sql_files) > 0, 'No SQL models found in dbt_project/models/'
+          sql_files = list(models_dir.rglob('*.sql'))
+          assert len(sql_files) > 0, 'No SQL models found in models/'
           for sql in sql_files:
               content = sql.read_text().strip()
-              assert len(content) > 0, f'Empty SQL model: {sql}'
-              assert content.count('{{') == content.count('}}'), f'Unbalanced Jinja {{ }} in {sql}'
+              assert len(content) > 0, 'Empty SQL model: ' + str(sql)
+              assert content.count('{{') == content.count('}}'), 'Unbalanced Jinja {{ }} in ' + str(sql)
               assert content.count('{%') == content.count('%}'), 'Unbalanced Jinja {% %} in ' + str(sql)
-              print(f'[OK] Valid dbt SQL model: {sql}')
+              print('[OK] Valid dbt SQL model: ' + str(sql))
           "
