@@ -68,6 +68,6 @@ jobs:
               content = sql.read_text().strip()
               assert len(content) > 0, f'Empty SQL model: {sql}'
               assert content.count('{{') == content.count('}}'), f'Unbalanced Jinja {{ }} in {sql}'
-              assert content.count('{%') == content.count('%}'), f'Unbalanced Jinja {% %} in {sql}'
+              assert content.count('{%') == content.count('%}'), 'Unbalanced Jinja {% %} in ' + str(sql)
               print(f'[OK] Valid dbt SQL model: {sql}')
           "
